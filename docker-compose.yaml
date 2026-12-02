@@ -1,0 +1,26 @@
+services:
+  openvpn:
+    image: pganansia/openvpn-server:latest
+    container_name: openvpn
+    hostname: openvpn
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "1194:1194/tcp"
+    environment:
+      - OVPN_REMOTE=vpn.example.org
+      - OVPN_PROTO=tcp
+      - OVPN_PORT=1194
+      - OVPN_SUBNET=10.8.0.0/24
+      - OVPN_ROUTES=192.168.0.0/24
+      - OVPN_DNS=192.168.0.1
+      - OVPN_CA_NAME=My VPN CA
+    volumes:
+      - <path config directory on host>:/etc/openvpn
+    restart: unless-stopped

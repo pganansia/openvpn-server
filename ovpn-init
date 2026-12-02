@@ -1,0 +1,39 @@
+#!/bin/bash
+##################################################################
+# ovpn-init : crée l'autorité de certification, le certificat du
+# serveur, la liste de révocation et la clé tls-crypt.
+# À lancer une seule fois : docker exec -it openvpn ovpn-init
+##################################################################
+set -euo pipefail
+
+OVPN_DIR="${OVPN_DIR:-/etc/openvpn}"
+EASYRSA_BIN="${EASYRSA_BIN:-/usr/share/easy-rsa/easyrsa}"
+export EASYRSA_PKI="${OVPN_DIR}/pki"
+export EASYRSA_BATCH=1
+CA_NAME="${OVPN_CA_NAME:-OpenVPN CA}"
+
+if [[ -e "${EASYRSA_PKI}" ]]; then
+    echo "ovpn-init: ${EASYRSA_PKI} already exists, nothing to do." >&2
+    exit 1
+fi
+
+cd "${OVPN_DIR}"
+echo "Creating the certificate authority '${CA_NAME}'."
+echo "Choose a passphrase: it will be asked each time a client is added or revoked."
+echo "Keep it safe, for instance in a password manager."
+"${EASYRSA_BIN}" init-pki
+# Le nom n'est imposé qu'à l'autorité : les autres certificats portent leur propre nom
+EASYRSA_REQ_CN="${CA_NAME}" "${EASYRSA_BIN}" build-ca
+env -u EASYRSA_PASSOUT "${EASYRSA_BIN}" build-server-full server nopass
+"${EASYRSA_BIN}" gen-crl
+# Lisible par le serveur, qui tourne en « nobody » une fois démarré
+chmod 644 "${EASYRSA_PKI}/crl.pem"
+
+openvpn --genkey secret "${OVPN_DIR}/tc.key"
+chmod 600 "${OVPN_DIR}/tc.key"
+mkdir -p "${OVPN_DIR}/clients"
+chmod 700 "${OVPN_DIR}/clients"
+
+echo
+echo "Done. The server starts automatically within a few seconds."
+echo "Add a client with: ovpn-client add <name>"

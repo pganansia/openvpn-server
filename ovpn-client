@@ -1,0 +1,120 @@
+#!/bin/bash
+##################################################################
+# ovpn-client : gestion des clients
+#   ovpn-client add <nom>     crée le certificat et le profil .ovpn
+#   ovpn-client show <nom>    affiche le profil .ovpn
+#   ovpn-client revoke <nom>  révoque le certificat
+#   ovpn-client list          liste les clients
+##################################################################
+set -euo pipefail
+
+OVPN_DIR="${OVPN_DIR:-/etc/openvpn}"
+EASYRSA_BIN="${EASYRSA_BIN:-/usr/share/easy-rsa/easyrsa}"
+OVPN_PROTO="${OVPN_PROTO:-tcp}"
+OVPN_PORT="${OVPN_PORT:-1194}"
+OVPN_REMOTE="${OVPN_REMOTE:-}"
+export EASYRSA_PKI="${OVPN_DIR}/pki"
+export EASYRSA_BATCH=1
+PKI="${EASYRSA_PKI}"
+
+die() { echo "ovpn-client: $*" >&2; exit 1; }
+
+usage() {
+    echo "Usage: ovpn-client add|show|revoke <name>"
+    echo "       ovpn-client list"
+    exit 1
+}
+
+check_name() {
+    [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid name '$1' (letters, digits, '.', '_' and '-' only)"
+}
+
+##################################################################
+# Profil client : un seul fichier .ovpn contenant tout le nécessaire
+##################################################################
+generate_profile() {
+    local name="$1" out="${OVPN_DIR}/clients/$1.ovpn" proto
+    [[ -n "${OVPN_REMOTE}" ]] || die "OVPN_REMOTE is not set (public address of the server)"
+    case "${OVPN_PROTO}" in
+        tcp) proto="tcp-client" ;;
+        udp) proto="udp" ;;
+        *) die "OVPN_PROTO must be 'tcp' or 'udp'" ;;
+    esac
+    mkdir -p "${OVPN_DIR}/clients"
+    umask 077
+    {
+        cat << PROFILE
+client
+dev tun
+proto ${proto}
+remote ${OVPN_REMOTE} ${OVPN_PORT}
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+verb 3
+PROFILE
+        if [[ "${OVPN_PROTO}" == "udp" ]]; then
+            echo "explicit-exit-notify 1"
+        fi
+        echo "<ca>"
+        cat "${PKI}/ca.crt"
+        echo "</ca>"
+        echo "<cert>"
+        openssl x509 -in "${PKI}/issued/${name}.crt"
+        echo "</cert>"
+        echo "<key>"
+        cat "${PKI}/private/${name}.key"
+        echo "</key>"
+        echo "<tls-crypt>"
+        cat "${OVPN_DIR}/tc.key"
+        echo "</tls-crypt>"
+    } > "${out}"
+    echo "${out}"
+}
+
+[[ -f "${PKI}/ca.crt" ]] || die "no certificate authority: run ovpn-init first"
+cd "${OVPN_DIR}"
+
+case "${1:-}" in
+    add)
+        [[ $# -eq 2 ]] || usage
+        check_name "$2"
+        [[ ! -f "${PKI}/issued/$2.crt" ]] || die "client '$2' already exists"
+        env -u EASYRSA_PASSOUT "${EASYRSA_BIN}" build-client-full "$2" nopass
+        echo "Profile created: $(generate_profile "$2")"
+        echo "Display it with: ovpn-client show $2"
+        echo "It contains the private key of the client: delete it once imported."
+        ;;
+    show)
+        [[ $# -eq 2 ]] || usage
+        check_name "$2"
+        [[ -f "${PKI}/issued/$2.crt" ]] || die "unknown client '$2'"
+        [[ -f "${OVPN_DIR}/clients/$2.ovpn" ]] || generate_profile "$2" > /dev/null
+        cat "${OVPN_DIR}/clients/$2.ovpn"
+        ;;
+    revoke)
+        [[ $# -eq 2 ]] || usage
+        check_name "$2"
+        [[ -f "${PKI}/issued/$2.crt" ]] || die "unknown client '$2'"
+        "${EASYRSA_BIN}" revoke "$2"
+        "${EASYRSA_BIN}" gen-crl
+        chmod 644 "${PKI}/crl.pem"
+        rm -f "${OVPN_DIR}/clients/$2.ovpn"
+        echo "Client '$2' revoked: new connections are refused immediately."
+        echo "If it is connected right now, restart the container to disconnect it."
+        ;;
+    list)
+        # index.txt : V = valide, R = révoqué, E = expiré ; le serveur est ignoré
+        awk -F'\t' '{
+            n = $6; sub(/.*\/CN=/, "", n); sub(/\/.*/, "", n)
+            s = ($1 == "V") ? "valid" : (($1 == "R") ? "revoked" : "expired")
+            if (n != "server") printf "%-20s %s\n", n, s
+        }' "${PKI}/index.txt"
+        ;;
+    *)
+        usage
+        ;;
+esac
