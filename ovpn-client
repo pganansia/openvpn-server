@@ -15,6 +15,10 @@ OVPN_PORT="${OVPN_PORT:-1194}"
 OVPN_REMOTE="${OVPN_REMOTE:-}"
 export EASYRSA_PKI="${OVPN_DIR}/pki"
 export EASYRSA_BATCH=1
+# Validité de la liste de révocation : 180 jours par défaut avec
+# easy-rsa. Le serveur vérifiant cette liste (crl-verify), toutes les
+# connexions seraient refusées à son expiration.
+export EASYRSA_CRL_DAYS="${EASYRSA_CRL_DAYS:-3650}"
 PKI="${EASYRSA_PKI}"
 
 die() { echo "ovpn-client: $*" >&2; exit 1; }

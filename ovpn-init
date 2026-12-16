@@ -10,6 +10,10 @@ OVPN_DIR="${OVPN_DIR:-/etc/openvpn}"
 EASYRSA_BIN="${EASYRSA_BIN:-/usr/share/easy-rsa/easyrsa}"
 export EASYRSA_PKI="${OVPN_DIR}/pki"
 export EASYRSA_BATCH=1
+# Validité de la liste de révocation : 180 jours par défaut avec
+# easy-rsa. Le serveur vérifiant cette liste (crl-verify), toutes les
+# connexions seraient refusées à son expiration.
+export EASYRSA_CRL_DAYS="${EASYRSA_CRL_DAYS:-3650}"
 CA_NAME="${OVPN_CA_NAME:-OpenVPN CA}"
 
 if [[ -e "${EASYRSA_PKI}" ]]; then
