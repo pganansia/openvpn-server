@@ -68,6 +68,25 @@ multicast discovery (mDNS, SSDP) does not go through the tunnel.
     clients/           client profiles: KEEP PRIVATE
     status/            status file, read by openvpn2mqtt
 
+## Expiration dates
+
+The server checks the certificate revocation list at each connection
+(`crl-verify`): if the list expires, **every connection is refused**.
+`ovpn-init` and `ovpn-client revoke` create it for 10 years
+(`EASYRSA_CRL_DAYS`, default `3650`). Versions before this change used the
+easy-rsa default of 180 days: renew the list once (the passphrase is asked):
+
+    docker exec -it openvpn sh -c 'cd /etc/openvpn && EASYRSA_PKI=/etc/openvpn/pki EASYRSA_CRL_DAYS=3650 /usr/share/easy-rsa/easyrsa gen-crl && chmod 644 /etc/openvpn/pki/crl.pem'
+
+No restart is needed. Check the dates with:
+
+    docker exec openvpn openssl crl -in /etc/openvpn/pki/crl.pem -noout -nextupdate
+    docker exec openvpn openssl x509 -in /etc/openvpn/pki/issued/server.crt -noout -enddate
+    docker exec openvpn openssl x509 -in /etc/openvpn/pki/ca.crt -noout -enddate
+
+The server certificate is valid for about 825 days and the certificate
+authority for 10 years (easy-rsa defaults).
+
 ## Examples
 
 #### docker-compose.yml
