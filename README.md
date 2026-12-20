@@ -19,7 +19,8 @@ it is rebuilt and scanned for vulnerabilities by the CI workflow every week.
 - optional full tunnel (`OVPN_REDIRECT_GATEWAY`): all the traffic of the clients
   goes through the VPN, with IPv6 and DNS leak protection;
 - optional restriction of the destinations reachable by the clients (`OVPN_ALLOW`);
-- status file for monitoring (see [openvpn2mqtt](https://github.com/pganansia/openvpn2mqtt)).
+- status file and list of the clients for monitoring (see
+  [openvpn2mqtt](https://github.com/pganansia/openvpn2mqtt)).
 
 ## Environment Variables
 
@@ -101,6 +102,7 @@ only, after the `remote` line.
     docker exec -it openvpn ovpn-client show phone      # display the .ovpn profile
     docker exec -it openvpn ovpn-client revoke phone    # revoke the certificate
     docker exec -it openvpn ovpn-client list            # list the clients
+    docker exec openvpn ovpn-client export              # write status/clients.list
 
 The profile `clients/<name>.ovpn` contains everything the client needs,
 including its private key: transfer it securely and delete it once imported
@@ -119,6 +121,18 @@ delete them first:
 A revoked client is refused at its next connection. If it is connected at that
 moment, restart the container to disconnect it.
 
+`ovpn-client list` shows the state (`valid`, `revoked` or `expired`, computed
+from the expiration date) and the expiration date of each certificate. When a
+name has been created again after a revocation, the most recent valid
+certificate is shown.
+
+`status/clients.list` contains the same information, one tab-separated line
+per client (name, state, expiration date in UTC). It contains no secret and is
+readable by any user, for monitoring tools such as openvpn2mqtt, which removes
+the revoked clients from Home Assistant. It is written when the container
+starts, after `ovpn-client add` and `ovpn-client revoke`, and on demand with
+`ovpn-client export`.
+
 ## Network
 
 The clients reach the networks of `OVPN_ROUTES` through NAT: for the machines
@@ -132,7 +146,7 @@ multicast discovery (mDNS, SSDP) does not go through the tunnel.
     pki/               certificate authority and keys: KEEP PRIVATE
     tc.key             tls-crypt key: KEEP PRIVATE
     clients/           client profiles: KEEP PRIVATE
-    status/            status file, read by openvpn2mqtt
+    status/            status file and list of the clients (clients.list), read by openvpn2mqtt
 
 ## Expiration dates
 

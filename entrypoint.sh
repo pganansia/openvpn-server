@@ -45,6 +45,8 @@ touch "${STATUS_DIR}/openvpn-status.log"
 chown nobody:nobody "${STATUS_DIR}" "${STATUS_DIR}/openvpn-status.log"
 chmod 755 "${STATUS_DIR}"
 chmod 644 "${STATUS_DIR}/openvpn-status.log"
+# Liste publique des clients (valides, révoqués, expirés) pour openvpn2mqtt
+/usr/local/bin/ovpn-client export > /dev/null
 
 ##################################################################
 # Réseau : traduction d'adresses vers le réseau local, et filtrage
