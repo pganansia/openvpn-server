@@ -20,6 +20,7 @@ services:
       - OVPN_SUBNET=10.8.0.0/24
       - OVPN_ROUTES=192.168.0.0/24
       - OVPN_DNS=192.168.0.1
+      - OVPN_REDIRECT_GATEWAY=false
       - OVPN_CA_NAME=My VPN CA
     volumes:
       - <path config directory on host>:/etc/openvpn

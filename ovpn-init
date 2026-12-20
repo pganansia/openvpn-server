@@ -30,8 +30,11 @@ echo "Keep it safe, for instance in a password manager."
 EASYRSA_REQ_CN="${CA_NAME}" "${EASYRSA_BIN}" build-ca
 env -u EASYRSA_PASSOUT "${EASYRSA_BIN}" build-server-full server nopass
 "${EASYRSA_BIN}" gen-crl
-# Lisible par le serveur, qui tourne en « nobody » une fois démarré
+# Lisible par le serveur, qui tourne en « nobody » une fois démarré :
+# le dossier pki doit être traversable (711, sans droit de lecture) pour
+# qu'il relise la liste de révocation à chaque nouvelle connexion
 chmod 644 "${EASYRSA_PKI}/crl.pem"
+chmod 711 "${EASYRSA_PKI}"
 
 openvpn --genkey secret "${OVPN_DIR}/tc.key"
 chmod 600 "${OVPN_DIR}/tc.key"
