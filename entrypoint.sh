@@ -26,6 +26,14 @@ if [[ ! -f "${OVPN_DIR}/pki/issued/server.crt" || ! -f "${OVPN_DIR}/tc.key" ]]; 
     done
 fi
 
+##################################################################
+# Le serveur tourne en « nobody » après le démarrage : il doit pouvoir
+# atteindre crl.pem pour relire la liste de révocation à chaque
+# connexion. easy-rsa crée pki en 700 : on le rend traversable (711),
+# sans droit de lecture. Les clés privées restent dans pki/private (700).
+##################################################################
+chmod 711 "${OVPN_DIR}/pki"
+
 /usr/local/bin/ovpn-genconf
 
 ##################################################################
