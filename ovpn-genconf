@@ -3,6 +3,8 @@
 # ovpn-genconf : crée server.conf à partir des variables
 # d'environnement, uniquement s'il n'existe pas encore. Une fois
 # créé, le fichier peut être modifié librement (vim est inclus).
+# Avec OVPN_REGENERATE=true, il est recréé à chaque démarrage
+# (l'ancienne version est gardée dans server.conf.bak).
 ##################################################################
 set -euo pipefail
 
@@ -14,9 +16,27 @@ OVPN_SUBNET="${OVPN_SUBNET:-10.8.0.0/24}"
 OVPN_ROUTES="${OVPN_ROUTES:-}"
 # Serveur DNS proposé aux clients (vide = aucun)
 OVPN_DNS="${OVPN_DNS:-}"
+# Tunnel complet : tout le trafic des clients passe par le VPN
+OVPN_REDIRECT_GATEWAY="${OVPN_REDIRECT_GATEWAY:-false}"
+# En tunnel complet, bloque l'IPv6 des clients (sinon il contourne le VPN)
+OVPN_BLOCK_IPV6="${OVPN_BLOCK_IPV6:-true}"
+# Recrée server.conf à chaque démarrage à partir des variables
+OVPN_REGENERATE="${OVPN_REGENERATE:-false}"
 CONF="${OVPN_DIR}/server.conf"
+# Adresse IPv6 privée fictive, utilisée seulement pour bloquer l'IPv6
+IPV6_BLOCK_CLIENT="fd8f:6b1c:2d7e::2/64"
+IPV6_BLOCK_GATEWAY="fd8f:6b1c:2d7e::1"
 
 die() { echo "ovpn-genconf: $*" >&2; exit 1; }
+
+# true/false, yes/no, 1/0 (insensible à la casse) -> code retour
+is_true() {
+    case "${2,,}" in
+        true | yes | 1) return 0 ;;
+        false | no | 0 | "") return 1 ;;
+        *) die "$1 must be 'true' or 'false' (got '$2')" ;;
+    esac
+}
 
 # 192.168.0.0/24 -> « 192.168.0.0 255.255.255.0 »
 cidr_to_route() {
@@ -39,9 +59,27 @@ cidr_to_route() {
     echo "${cidr%/*} ${mask}"
 }
 
+# Validation des booléens avant tout, pour signaler une faute de frappe
+# même quand server.conf existe déjà
+redirect_gateway=false
+block_ipv6=false
+regenerate=false
+if is_true OVPN_REDIRECT_GATEWAY "${OVPN_REDIRECT_GATEWAY}"; then redirect_gateway=true; fi
+if is_true OVPN_BLOCK_IPV6 "${OVPN_BLOCK_IPV6}"; then block_ipv6=true; fi
+if is_true OVPN_REGENERATE "${OVPN_REGENERATE}"; then regenerate=true; fi
+
 if [[ -f "${CONF}" ]]; then
-    echo "Using existing ${CONF}"
-    exit 0
+    if [[ "${regenerate}" == false ]]; then
+        echo "Using existing ${CONF}"
+        exit 0
+    fi
+    cp -p "${CONF}" "${CONF}.bak"
+    echo "OVPN_REGENERATE=true: previous configuration saved to ${CONF}.bak"
+fi
+
+if [[ "${redirect_gateway}" == true && -z "${OVPN_DNS}" ]]; then
+    echo "ovpn-genconf: warning: OVPN_REDIRECT_GATEWAY=true without OVPN_DNS," \
+        "the clients keep the DNS server of their local network" >&2
 fi
 
 case "${OVPN_PROTO}" in
@@ -54,8 +92,9 @@ subnet="$(cidr_to_route "${OVPN_SUBNET}")"
 
 {
     cat << CONF
-# Configuration générée par ovpn-genconf : elle n'est plus jamais
-# réécrite, vous pouvez la modifier librement.
+# Configuration générée par ovpn-genconf. Elle n'est plus réécrite,
+# sauf avec OVPN_REGENERATE=true : modifiez-la librement dans ce cas
+# seulement si vous retirez cette variable.
 port ${OVPN_PORT}
 proto ${server_proto}
 dev tun
@@ -71,13 +110,33 @@ crl-verify ${OVPN_DIR}/pki/crl.pem
 tls-version-min 1.2
 data-ciphers AES-256-GCM:CHACHA20-POLY1305
 
-# Split tunneling : seuls les réseaux ci-dessous passent par le tunnel
 CONF
+    if [[ "${redirect_gateway}" == true ]]; then
+        echo "# Tunnel complet : tout le trafic des clients passe par le VPN"
+        if [[ "${block_ipv6}" == true ]]; then
+            # Le serveur ne gère que l'IPv4 : l'IPv6 des clients est envoyé
+            # dans le tunnel puis bloqué, pour qu'il ne contourne pas le VPN.
+            # L'adresse IPv6 privée (ULA) ne sert qu'à pouvoir installer les
+            # routes IPv6 sur l'interface du client (méthode du manuel OpenVPN).
+            echo "push \"ifconfig-ipv6 ${IPV6_BLOCK_CLIENT} ${IPV6_BLOCK_GATEWAY}\""
+            echo "push \"redirect-gateway def1 ipv6 bypass-dhcp\""
+            echo "push \"block-ipv6\""
+            echo "block-ipv6"
+        else
+            echo "push \"redirect-gateway def1 bypass-dhcp\""
+        fi
+    else
+        echo "# Split tunneling : seuls les réseaux ci-dessous passent par le tunnel"
+    fi
     for route in ${OVPN_ROUTES//,/ }; do
         echo "push \"route $(cidr_to_route "${route}")\""
     done
     if [[ -n "${OVPN_DNS}" ]]; then
         echo "push \"dhcp-option DNS ${OVPN_DNS}\""
+        if [[ "${redirect_gateway}" == true ]]; then
+            # Windows : n'interroge plus le DNS du réseau local en parallèle
+            echo "push \"block-outside-dns\""
+        fi
     fi
     cat << CONF
 

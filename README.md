@@ -12,8 +12,12 @@ it is rebuilt and scanned for vulnerabilities by the CI workflow every week.
 - certificate authority protected by a passphrase, one certificate per client;
 - `tls-crypt`: the server does not answer any packet that is not signed with
   the shared key, which makes it invisible to port scanners;
-- certificate revocation list, checked at each connection;
-- split tunneling: only the networks listed in `OVPN_ROUTES` go through the tunnel;
+- certificate revocation list, checked at each connection: a revoked client is
+  refused immediately, without restarting the server;
+- split tunneling by default: only the networks listed in `OVPN_ROUTES` go
+  through the tunnel;
+- optional full tunnel (`OVPN_REDIRECT_GATEWAY`): all the traffic of the clients
+  goes through the VPN, with IPv6 and DNS leak protection;
 - optional restriction of the destinations reachable by the clients (`OVPN_ALLOW`);
 - status file for monitoring (see [openvpn2mqtt](https://github.com/pganansia/openvpn2mqtt)).
 
@@ -25,14 +29,62 @@ it is rebuilt and scanned for vulnerabilities by the CI workflow every week.
     OVPN_SUBNET (Default '10.8.0.0/24' -> addresses given to the clients)
     OVPN_ROUTES (Default '' -> networks reachable through the tunnel, for instance '192.168.0.0/24')
     OVPN_DNS (Default '' -> DNS server pushed to the clients)
+    OVPN_REDIRECT_GATEWAY (Default 'false' -> 'true': full tunnel, all the traffic of the clients goes through the VPN)
+    OVPN_BLOCK_IPV6 (Default 'true' -> with the full tunnel, block the IPv6 of the clients so that it does not bypass the VPN)
+    OVPN_REGENERATE (Default 'false' -> 'true': recreate server.conf from the variables at each start)
     OVPN_ALLOW (Default '' -> all destinations allowed; for instance '192.168.0.25,192.168.0.40')
     OVPN_CA_NAME (Default 'OpenVPN CA' -> name of the certificate authority)
+    EASYRSA_CRL_DAYS (Default '3650' -> validity of the certificate revocation list, in days)
     TZ (Default 'Europe/Paris')
 
-`OVPN_PROTO`, `OVPN_PORT`, `OVPN_SUBNET`, `OVPN_ROUTES` and `OVPN_DNS` are only
-used to create `server.conf` on the first start. The file is never overwritten
-afterwards: edit it directly (`docker exec -it openvpn vim /etc/openvpn/server.conf`)
-then restart the container.
+Boolean variables accept `true`/`false`, `yes`/`no` or `1`/`0`.
+
+### Configuration file
+
+`OVPN_PROTO`, `OVPN_PORT`, `OVPN_SUBNET`, `OVPN_ROUTES`, `OVPN_DNS`,
+`OVPN_REDIRECT_GATEWAY` and `OVPN_BLOCK_IPV6` are used to create `server.conf`.
+Two ways of working:
+
+- **default** (`OVPN_REGENERATE=false`): the file is created on the first start
+  and never overwritten afterwards. Edit it directly
+  (`docker exec -it openvpn vim /etc/openvpn/server.conf`) then restart the
+  container. To apply a change of the variables, delete `server.conf` and
+  recreate the container (`docker compose up -d`);
+- **variables only** (`OVPN_REGENERATE=true`): the file is recreated at each
+  start, the previous version being saved to `server.conf.bak`. Manual edits are
+  lost: change the variables instead, then recreate the container.
+
+`OVPN_REMOTE`, `OVPN_PROTO` and `OVPN_PORT` are also written in the client
+profiles: after changing them, generate the profiles again (see below).
+
+### Split tunneling or full tunnel
+
+| | Split tunneling (default) | Full tunnel (`OVPN_REDIRECT_GATEWAY=true`) |
+|---|---|---|
+| Through the VPN | networks of `OVPN_ROUTES` | all the traffic |
+| Internet | directly from the client | through the server (public IP of the server) |
+| DNS (`OVPN_DNS`) | pushed | pushed, and `block-outside-dns` for Windows clients |
+| IPv6 | untouched | blocked if `OVPN_BLOCK_IPV6=true` (default) |
+
+In full tunnel mode:
+
+- set `OVPN_DNS`: otherwise the clients keep the DNS server of their local network;
+- the server is IPv4 only. With `OVPN_BLOCK_IPV6=true`, the IPv6 traffic of the
+  clients is sent into the tunnel and refused there, so that it cannot bypass
+  the VPN (method of the OpenVPN manual: a private IPv6 address,
+  `fd8f:6b1c:2d7e::2/64`, is given to the client only to install the routes).
+  A client whose IPv6 is disabled may refuse the connection: set
+  `OVPN_BLOCK_IPV6=false` in that case;
+- non-Windows clients log `Options error: ... block-outside-dns`: this option
+  only exists on Windows, the line is harmless and the connection goes on;
+- `OVPN_ALLOW`, if set, also applies to Internet: only the listed destinations
+  remain reachable;
+- the speed is limited by the upload of the server's Internet connection; UDP
+  (`OVPN_PROTO=udp`) behaves much better than TCP on lossy networks.
+
+The full tunnel can also be used by a single client, with split tunneling for
+the others: add `redirect-gateway def1 bypass-dhcp` to the profile of this client
+only, after the `remote` line.
 
 ## First start
 
@@ -54,6 +106,19 @@ The profile `clients/<name>.ovpn` contains everything the client needs,
 including its private key: transfer it securely and delete it once imported
 (`ovpn-client show` can generate it again).
 
+Export a profile without `-t`, which would add Windows line endings:
+
+    docker exec openvpn ovpn-client show phone > phone.ovpn
+
+`ovpn-client show` displays the existing file if there is one. To generate the
+profiles again (after a change of `OVPN_REMOTE`, `OVPN_PROTO` or `OVPN_PORT`),
+delete them first:
+
+    docker exec openvpn sh -c 'rm -f /etc/openvpn/clients/*.ovpn'
+
+A revoked client is refused at its next connection. If it is connected at that
+moment, restart the container to disconnect it.
+
 ## Network
 
 The clients reach the networks of `OVPN_ROUTES` through NAT: for the machines
@@ -63,6 +128,7 @@ multicast discovery (mDNS, SSDP) does not go through the tunnel.
 ## Files in the volume
 
     server.conf        server configuration (no secret)
+    server.conf.bak    previous configuration (OVPN_REGENERATE=true)
     pki/               certificate authority and keys: KEEP PRIVATE
     tc.key             tls-crypt key: KEEP PRIVATE
     clients/           client profiles: KEEP PRIVATE
@@ -114,6 +180,7 @@ services:
       - OVPN_SUBNET=10.8.0.0/24
       - OVPN_ROUTES=192.168.0.0/24
       - OVPN_DNS=192.168.0.1
+      - OVPN_REDIRECT_GATEWAY=false
       - OVPN_CA_NAME=My VPN CA
     volumes:
       - <path config directory on host>:/etc/openvpn
