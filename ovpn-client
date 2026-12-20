@@ -5,6 +5,9 @@
 #   ovpn-client show <nom>    affiche le profil .ovpn
 #   ovpn-client revoke <nom>  révoque le certificat
 #   ovpn-client list          liste les clients
+#   ovpn-client export        écrit status/clients.list (lu par
+#                             openvpn2mqtt), fait aussi après
+#                             add et revoke
 ##################################################################
 set -euo pipefail
 
@@ -25,7 +28,7 @@ die() { echo "ovpn-client: $*" >&2; exit 1; }
 
 usage() {
     echo "Usage: ovpn-client add|show|revoke <name>"
-    echo "       ovpn-client list"
+    echo "       ovpn-client list|export"
     exit 1
 }
 
@@ -79,6 +82,53 @@ PROFILE
     echo "${out}"
 }
 
+##################################################################
+# Liste des clients d'après index.txt, une ligne par nom :
+#   <nom> TAB <valid|revoked|expired> TAB <expiration ISO 8601 UTC>
+# Un nom recréé après révocation a plusieurs lignes dans index.txt :
+# le certificat valide le plus récent l'emporte. L'expiration est
+# calculée d'après la date, index.txt n'étant mis à jour qu'à la
+# demande. Le certificat du serveur est ignoré.
+##################################################################
+clients_table() {
+    awk -F'\t' -v now="$(date -u +%Y%m%d%H%M%S)" '
+        # 290306211934Z (UTCTime) ou 20500101000000Z -> 20290306211934
+        function full(d) { sub(/Z$/, "", d); return (length(d) == 12) ? "20" d : d }
+        function iso(d) {
+            return substr(d, 1, 4) "-" substr(d, 5, 2) "-" substr(d, 7, 2) "T" \
+                substr(d, 9, 2) ":" substr(d, 11, 2) ":" substr(d, 13, 2) "Z"
+        }
+        {
+            n = $6; sub(/.*\/CN=/, "", n); sub(/\/.*/, "", n)
+            if (n == "server" || n == "") next
+            e = full($2)
+            if ($1 == "R") s = "revoked"
+            else if ($1 == "V" && e > now) s = "valid"
+            else s = "expired"
+            if (!(n in state)) order[++count] = n
+            # valid > expired > revoked ; à égalité, la ligne la plus récente
+            rank = (s == "valid") ? 3 : ((s == "expired") ? 2 : 1)
+            if (!(n in state) || rank >= best[n]) {
+                state[n] = s; expiry[n] = iso(e); best[n] = rank
+            }
+        }
+        END { for (i = 1; i <= count; i++) printf "%s\t%s\t%s\n", order[i], state[order[i]], expiry[order[i]] }
+    ' "${PKI}/index.txt"
+}
+
+# Fichier public (aucun secret) lu par openvpn2mqtt, qui tourne en « nobody »
+export_clients() {
+    local dir="${OVPN_DIR}/status" tmp
+    mkdir -p "${dir}"
+    tmp="$(mktemp "${dir}/.clients.list.XXXXXX")"
+    {
+        echo "# Clients OpenVPN : nom, état (valid, revoked, expired), expiration (UTC)"
+        clients_table
+    } > "${tmp}"
+    chmod 644 "${tmp}"
+    mv -f "${tmp}" "${dir}/clients.list"
+}
+
 [[ -f "${PKI}/ca.crt" ]] || die "no certificate authority: run ovpn-init first"
 cd "${OVPN_DIR}"
 
@@ -89,6 +139,7 @@ case "${1:-}" in
         [[ ! -f "${PKI}/issued/$2.crt" ]] || die "client '$2' already exists"
         env -u EASYRSA_PASSOUT "${EASYRSA_BIN}" build-client-full "$2" nopass
         echo "Profile created: $(generate_profile "$2")"
+        export_clients
         echo "Display it with: ovpn-client show $2"
         echo "It contains the private key of the client: delete it once imported."
         ;;
@@ -107,16 +158,16 @@ case "${1:-}" in
         "${EASYRSA_BIN}" gen-crl
         chmod 644 "${PKI}/crl.pem"
         rm -f "${OVPN_DIR}/clients/$2.ovpn"
+        export_clients
         echo "Client '$2' revoked: new connections are refused immediately."
         echo "If it is connected right now, restart the container to disconnect it."
         ;;
     list)
-        # index.txt : V = valide, R = révoqué, E = expiré ; le serveur est ignoré
-        awk -F'\t' '{
-            n = $6; sub(/.*\/CN=/, "", n); sub(/\/.*/, "", n)
-            s = ($1 == "V") ? "valid" : (($1 == "R") ? "revoked" : "expired")
-            if (n != "server") printf "%-20s %s\n", n, s
-        }' "${PKI}/index.txt"
+        clients_table | awk -F'\t' '{ printf "%-20s %-8s expires %s\n", $1, $2, $3 }'
+        ;;
+    export)
+        export_clients
+        echo "Written ${OVPN_DIR}/status/clients.list"
         ;;
     *)
         usage
